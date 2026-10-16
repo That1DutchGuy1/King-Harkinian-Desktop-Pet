@@ -16,6 +16,13 @@ You also have to feed him with the food dispensed from the iconic Dinner Machine
 
 ---
 
+## 📣 BIG FUCKING NEWS
+
+For you gremlins who can't install this version, I also made a browser version on my website, <a href="https://that1dutchguy1.github.io/thatonedutchguys-shit-ass-toybox/index.html" target="_blank">That One Dutch Guy's Shit Ass Toybox</a>!
+It only lacks Aggressive Mode, but it's pretty much mostly the same as this version! 
+
+---
+
 ## 🔽 DOWNLOAD
 
 [Download King Harkinian Desktop Pet (ZIP)](https://github.com/That1DutchGuy1/King-Harkinian-Desktop-Pet/archive/refs/heads/main.zip)
