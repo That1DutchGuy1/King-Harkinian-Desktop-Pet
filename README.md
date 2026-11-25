@@ -4,7 +4,7 @@
 
 ---
 
-<img src="./king-pet/King-Harkinian-CD-i.png" alt="King Harkinian" width="185" />
+<img src="./king-harkinian-desktop-pet-social-preview.png" alt="King Harkinian" width="640" />
 
 ---
 
