@@ -102,8 +102,14 @@ SHIT_PNG     = os.path.join(SPRITES_DIR, "shit.png")
 SPONGE_PNG   = os.path.join(SPRITES_DIR, "Sponge.png")
 SHIT_SFX     = os.path.join(SOUNDS_DIR, "shit.mp3")
 SPONGE_SCRUB_SFX = os.path.join(SOUNDS_DIR, "sponge-scrub.mp3")
+SHOP_BOMBS_SFX = os.path.join(SOUNDS_DIR, "Bombs.mp3")
+SHOP_LAMP_OIL_SFX = os.path.join(SOUNDS_DIR, "Lamp-Oil.mp3")
+SHOP_ROPE_SFX = os.path.join(SOUNDS_DIR, "Rope.mp3")
+SHOP_GLASS_BREAK_SFX = os.path.join(SOUNDS_DIR, "glass-break.mp3")
+SHOP_BURNING_SFX = os.path.join(SOUNDS_DIR, "burning.mp3")
 
 DINNER_MACHINE_PNG = os.path.join(SPRITES_DIR, "dinner-machine.png")
+RECYCLE_BIN_PNG = os.path.join(SPRITES_DIR, "Recycle-Bin.png")
 
 # Each entry: (image_path, fat_points)
 # strawberry-cake has the most fat points; spaghetti the least.
@@ -177,15 +183,19 @@ class KingPet:
         self._cur_img_h    = BASE_H
         self._cur_canvas_w = BASE_W
         self._cur_canvas_h = BASE_H
+        self._cur_pivot_x  = BASE_W / 2
+        self._cur_pivot_y  = BASE_H * 0.23
         self._die_alpha    = 1.0
         self._last_window_size = (BASE_W, BASE_H)
         self._last_window_position = None
 
         # ── Window ────────────────────────────────────────────────────────────
-        self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.win.set_decorated(False)
         self.win.set_app_paintable(True)
         self.win.set_keep_above(True)
+        # Normal windows are clamped to Cinnamon's workarea above its panel.
+        self.win.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.win.set_skip_taskbar_hint(True)
         self.win.set_skip_pager_hint(True)
         self.win.set_accept_focus(False)
@@ -196,11 +206,14 @@ class KingPet:
             self.win.set_visual(visual)
 
         self.win.connect("draw", self._on_draw)
+        self.win.connect("destroy", self._clear_shop_items)
         self.win.connect("destroy", Gtk.main_quit)
         self.win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK |
-                            Gdk.EventMask.POINTER_MOTION_MASK)
+                            Gdk.EventMask.POINTER_MOTION_MASK |
+                            Gdk.EventMask.KEY_PRESS_MASK)
         self.win.connect("button-press-event", self._on_click)
         self.win.connect("motion-notify-event", self._on_king_motion)
+        self.win.connect("key-press-event", self._on_key_press)
 
         self.image_widget = Gtk.DrawingArea()
         self.win.add(self.image_widget)
@@ -209,6 +222,8 @@ class KingPet:
         disp    = Gdk.Display.get_default()
         monitor = disp.get_monitor(0)
         geo     = monitor.get_geometry()
+        self._monitor_x = geo.x
+        self._monitor_y = geo.y
         self.desk_w = geo.width
         self.desk_h = geo.height
 
@@ -297,6 +312,7 @@ class KingPet:
         # ── Food / Dinner Machine state ───────────────────────────────────────
         self._food_dragging    = False   # food currently bound to cursor?
         self._food_pixbuf      = None    # pixbuf of food being dragged / placed
+        self._food_alpha_map   = None
         self._food_placed      = False   # food has been placed on desktop
         self._food_x           = 0.0    # placed food top-left x
         self._food_y           = 0.0    # placed food top-left y
@@ -339,6 +355,40 @@ class KingPet:
         self._sponge_scrub_channel = None
         self._sponge_scrub_sound   = None
         self._sponge_scrub_proc    = None
+        self._shop_oil_scrub_ticks = 0
+
+        # ── Morshu's Shop state ───────────────────────────────────────────────
+        self._shop_items = []
+        self._shop_rope = None
+        self._shop_oiled = False
+        self._shop_burn_sound = None
+        self._shop_burn_channel = None
+        self._shop_burn_proc = None
+        self._shop_ash = None
+        self._shop_blasts = []
+        self._shop_rope_oah_cooldown = 0
+        self._shop_btn_hover = False
+        self._shop_burning = False
+        self._shop_fire_tick = 0
+        self._shop_fire_oah_cooldown = 0
+        self._shop_fire_vx = 0.0
+        self._shop_fire_vy = 0.0
+        self._food_bin_angry = False
+        self._food_bin_angry_tick = 0
+        self._food_bin_angry_x = 0.0
+        self._food_bin_angry_y = 0.0
+        self._RECYCLE_BIN_SIZE = 96
+        self._recycle_bin_win = None
+        self._recycle_bin_pixbuf = None
+        self._recycle_bin_alpha = None
+        self._recycle_bin_x = 0
+        self._recycle_bin_y = 0
+        self._x11_lib = None
+        self._x11_display = None
+        self._x11_root = 0
+        self._space_keycode = 0
+        self._space_was_down = False
+        self._right_button_was_down = False
 
         # ── Fat / Explode state ───────────────────────────────────────────────
         self._fat_points        = 0      # accumulated fat points across all meals
@@ -453,12 +503,15 @@ class KingPet:
         self._build_particle_window()
         self._build_hit_mode_button()
         self._build_sponge_mode_button()
+        self._build_morshu_shop_button()
         self._build_fist_window()
         self._build_sponge_window()
         self.sponge_btn_win.set_sensitive(self._sponge_pixbuf is not None)
         self.sponge_btn_win.set_visible(
             self._shitting_enabled and self._sponge_pixbuf is not None)
         self._build_score_window()
+        self._build_recycle_bin_window()
+        self._init_spacebar_tracking()
 
         self.win.resize(BASE_W, BASE_H)
         self.win.move(int(self.x), int(self.y))
@@ -603,6 +656,7 @@ class KingPet:
             Gdk.Cursor.new_for_display(Gdk.Display.get_default(), Gdk.CursorType.BLANK_CURSOR))
         self._food_pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(
             food_path, FOOD_DISPLAY_SIZE, FOOD_DISPLAY_SIZE)
+        self._food_alpha_map = self._build_alpha_map(self._food_pixbuf)
         self._food_dragging = True
         self._food_drag_x = int(event.x_root) - FOOD_DISPLAY_SIZE // 2
         self._food_drag_y = int(event.y_root) - FOOD_DISPLAY_SIZE // 2
@@ -670,10 +724,11 @@ class KingPet:
     # ── Particle window ───────────────────────────────────────────────────────
     def _build_particle_window(self):
         """Fullscreen transparent overlay that draws all food particles."""
-        self._particle_win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self._particle_win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self._particle_win.set_decorated(False)
         self._particle_win.set_app_paintable(True)
         self._particle_win.set_keep_above(True)
+        self._particle_win.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self._particle_win.set_skip_taskbar_hint(True)
         self._particle_win.set_skip_pager_hint(True)
         self._particle_win.set_accept_focus(False)
@@ -692,10 +747,7 @@ class KingPet:
         # Don't show yet — shown only when particles are active
 
     def _make_particle_click_through(self, widget):
-        import cairo
-        gdk_win = widget.get_window()
-        if gdk_win:
-            gdk_win.input_shape_combine_region(cairo.Region(), 0, 0)
+        self._set_window_click_through(widget, True)
 
     def _draw_particles(self, widget, cr):
         """Draw all live particles onto the fullscreen overlay."""
@@ -703,6 +755,23 @@ class KingPet:
         cr.set_operator(1)   # CLEAR
         cr.paint()
         cr.set_operator(2)   # OVER
+
+        for blast_x, blast_y, age, duration in self._shop_blasts:
+            progress = age / duration
+            alpha = 1.0 - progress
+            radius = 18 + progress * 76
+            cr.set_source_rgba(0.20, 0.15, 0.10, alpha * 0.45)
+            cr.arc(blast_x, blast_y, radius, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1.0, 0.22, 0.02, alpha * 0.86)
+            cr.arc(blast_x, blast_y, radius * 0.68, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1.0, 0.74, 0.08, alpha)
+            cr.arc(blast_x, blast_y, radius * 0.39, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1.0, 0.96, 0.66, alpha * 0.95)
+            cr.arc(blast_x, blast_y, radius * 0.17, 0, 2 * math.pi)
+            cr.fill()
 
         for p in self._food_particles:
             px, py, vx, vy, size, r, g, b, a, age, max_age, rot, rot_v = p
@@ -819,6 +888,40 @@ class KingPet:
                 cr.fill()
                 cr.restore()
 
+        if self._shop_rope is not None:
+            rope = self._shop_rope
+            end_x, end_y = rope["anchor"] or (rope["x"], rope["y"])
+            king_x, king_y = self._shop_rope_head_position()
+            cr.set_source_rgba(0.48, 0.27, 0.12, 0.96)
+            cr.set_line_width(5)
+            cr.set_line_cap(1)
+            cr.move_to(end_x, end_y)
+            cr.curve_to((end_x + king_x) / 2, end_y + 20,
+                        (end_x + king_x) / 2, king_y - 20, king_x, king_y)
+            cr.stroke()
+            cr.set_source_rgba(0.78, 0.58, 0.32, 0.9)
+            cr.set_line_width(1.5)
+            cr.move_to(end_x, end_y)
+            cr.line_to(king_x, king_y)
+            cr.stroke()
+
+        if self._shop_ash is not None:
+            ash_x, ash_y = self._shop_ash
+            cr.set_source_rgba(0.19, 0.18, 0.17, 0.88)
+            cr.save()
+            cr.translate(ash_x, ash_y)
+            cr.scale(1.0, 0.38)
+            cr.arc(0, 0, 34, 0, 2 * math.pi)
+            cr.fill()
+            cr.restore()
+            cr.set_source_rgba(0.38, 0.36, 0.33, 0.75)
+            for ash_dx, ash_dy, ash_size in (
+                    (-24, -5, 8), (-12, -11, 10), (3, -13, 9),
+                    (18, -8, 11), (27, -2, 7), (0, -5, 12)):
+                cr.arc(ash_x + ash_dx, ash_y + ash_dy,
+                       ash_size, 0, 2 * math.pi)
+                cr.fill()
+
         return False
 
     def _spawn_food_particles(self, count=35):
@@ -933,10 +1036,19 @@ class KingPet:
                 alive_splatters.append(s)
         self._blood_splatters = alive_splatters
 
+        self._shop_blasts = [
+            [x, y, age + 1, duration]
+            for x, y, age, duration in self._shop_blasts
+            if age + 1 < duration
+        ]
         any_active = bool(alive or still_flying or alive_splatters)
+        any_active = (any_active or bool(self._shop_blasts)
+                      or self._shop_ash is not None
+                      or self._shop_rope is not None)
         if any_active:
             if not self._particle_win.get_visible():
                 self._particle_win.show_all()
+                self._set_window_click_through(self._particle_win, True)
             self._particle_win.queue_draw()
         else:
             self._particle_win.hide()
@@ -953,6 +1065,9 @@ class KingPet:
             return
         fx = int(event.x_root) - FOOD_DISPLAY_SIZE // 2
         fy = int(event.y_root) - FOOD_DISPLAY_SIZE // 2
+        if self._food_overlaps_recycle_bin(fx, fy):
+            self._discard_dragged_food()
+            return True
         # Collision check with King
         king_rect = (int(self.x), int(self.y), BASE_W, BASE_H)
         food_rect = (fx, fy, FOOD_DISPLAY_SIZE, FOOD_DISPLAY_SIZE)
@@ -973,6 +1088,47 @@ class KingPet:
 
         # Start the King's eat sequence
         self._start_eat_sequence()
+        return True
+
+    def _discard_dragged_food(self):
+        self._food_dragging = False
+        self._food_placed = False
+        self._food_pixbuf = None
+        self._food_alpha_map = None
+        self.food_win.hide()
+        if self.dm_win and self.dm_win.get_window():
+            self.dm_win.get_window().set_cursor(None)
+        self._start_food_bin_angry()
+
+    def _start_food_bin_angry(self):
+        if self._dying or self._exploding or self._shop_burning:
+            return
+        self._food_bin_angry = True
+        self._food_bin_angry_tick = 0
+        self._food_bin_angry_x = self.x
+        self._food_bin_angry_y = self.y
+        self._stop_voice()
+        self._play_sfx_nonblocking(PIECE_SFX)
+
+    def _tick_food_bin_angry(self):
+        tick = self._food_bin_angry_tick
+        self._food_bin_angry_tick += 1
+        wobble = math.sin(tick * 1.25)
+        if self._shop_rope is None:
+            self.x = self._food_bin_angry_x + 7 * wobble
+            self.y = self._food_bin_angry_y - abs(wobble) * 5
+            self.x = max(0.0, min(float(self.desk_w - BASE_W), self.x))
+            self.y = max(0.0, min(float(self.desk_h - BASE_H), self.y))
+        self.angle = 24 * wobble + 8 * math.sin(tick * 2.4)
+        self.squish_x = self._fat_scale * (1 + 0.12 * abs(wobble))
+        self.squish_y = self._fat_scale * (1 - 0.16 * abs(wobble))
+        if self._food_bin_angry_tick >= self._FOOD_BIN_ANGRY_TICKS:
+            self._food_bin_angry = False
+            self.x = self._food_bin_angry_x
+            self.y = self._food_bin_angry_y
+            self.angle = 0.0
+            self.squish_x = self._fat_scale
+            self.squish_y = self._fat_scale
 
     @staticmethod
     def _rects_overlap(r1, r2):
@@ -1212,6 +1368,11 @@ class KingPet:
             self._defecation_pending = False
             self._defecation_due_at = None
             return False
+        if self._rect_overlaps_recycle_bin(
+                self.x, self.y, BASE_W, BASE_H):
+            self._defecation_pending = True
+            self._defecation_due_at = time.monotonic() + 2.0
+            return False
 
         self._defecating = True
         self._defecation_pending = False
@@ -1270,9 +1431,13 @@ class KingPet:
                             int(self.y + BASE_H * self._fat_scale
                                 - size / 2))),
         }
-        win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        if self._alpha_map_overlaps_recycle_bin(
+                stain["x"], stain["y"], size, size, alpha_map):
+            return
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         win.set_decorated(False)
         win.set_app_paintable(True)
+        win.set_keep_below(True)
         win.set_skip_taskbar_hint(True)
         win.set_skip_pager_hint(True)
         win.set_accept_focus(False)
@@ -1323,6 +1488,9 @@ class KingPet:
         self._explode_hidden   = False
         self._explode_walk_in  = False
         self._explode_recovery = False
+        self._shop_oiled = False
+        if self._shop_rope is not None:
+            self._remove_shop_item(self._shop_rope)
         self._clear_defecation_state()
         # Interrupt any other active state
         self._eating         = False
@@ -1383,6 +1551,7 @@ class KingPet:
                 self._explode_hidden    = False
                 self._explode_walk_in   = True
                 self._explode_walk_tick = 0
+                self._shop_ash = None
                 self._explode_walk_side = random.choice([-1, 1])
                 if self._explode_walk_side == 1:
                     self.x      = float(-BASE_W - 20)
@@ -1534,10 +1703,7 @@ class KingPet:
         # Hidden by default
 
     def _make_score_click_through(self, widget):
-        import cairo
-        gdk_win = widget.get_window()
-        if gdk_win:
-            gdk_win.input_shape_combine_region(cairo.Region(), 0, 0)
+        self._set_window_click_through(widget, True)
 
     def _draw_score_window(self, widget, cr):
         w = self._SCORE_W
@@ -1793,6 +1959,1051 @@ class KingPet:
         if event.button == 1:
             self._toggle_sponge_mode()
 
+    # ── Morshu's Shop ─────────────────────────────────────────────────────────
+    _SHOP_ITEM_SIZE = 68
+    _SHOP_HEAD_PIVOT = 0.23
+    _SHOP_ROPE_MIN_LENGTH = 360.0
+    _SHOP_ROPE_OAH_SPEED_THRESHOLD = 2.0
+    _SHOP_ROPE_FAST_OAH_INTERVAL = 30
+    _SHOP_ROPE_SLOW_OAH_INTERVAL = 180
+    _SHOP_FIRE_TICKS = 150
+    _SHOP_FIRE_OAH_INTERVAL = 22
+    _SHOP_OIL_SCRUB_TICKS = 24
+    _FOOD_BIN_ANGRY_TICKS = 54
+
+    def _build_morshu_shop_button(self):
+        self.shop_btn_win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.shop_btn_win.set_decorated(False)
+        self.shop_btn_win.set_app_paintable(True)
+        self.shop_btn_win.set_keep_above(True)
+        self.shop_btn_win.set_skip_taskbar_hint(True)
+        self.shop_btn_win.set_skip_pager_hint(True)
+        self.shop_btn_win.set_accept_focus(False)
+        visual = self.shop_btn_win.get_screen().get_rgba_visual()
+        if visual:
+            self.shop_btn_win.set_visual(visual)
+        self.shop_btn_win.connect("draw", self._draw_morshu_shop_button)
+        self.shop_btn_win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK |
+                                     Gdk.EventMask.ENTER_NOTIFY_MASK |
+                                     Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.shop_btn_win.connect("button-press-event",
+                                  self._on_morshu_shop_click)
+        self.shop_btn_win.connect("enter-notify-event",
+                                  self._on_morshu_shop_enter)
+        self.shop_btn_win.connect("leave-notify-event",
+                                  self._on_morshu_shop_leave)
+        self.shop_btn_win.resize(self._HIT_BTN_W, self._HIT_BTN_H)
+        self.shop_btn_win.move(
+            40, self.desk_h - 3 * self._HIT_BTN_H - 80)
+        self.shop_btn_win.show_all()
+
+    def _draw_morshu_shop_button(self, widget, cr):
+        w, h, radius = self._HIT_BTN_W, self._HIT_BTN_H, 10
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.set_operator(1)
+        cr.paint()
+        cr.set_operator(2)
+        if self._shop_btn_hover:
+            cr.set_source_rgba(0.15, 0.53, 0.95, 0.98)
+        else:
+            cr.set_source_rgba(0.06, 0.34, 0.78, 0.95)
+        cr.arc(radius, radius, radius, math.pi, 3 * math.pi / 2)
+        cr.arc(w - radius, radius, radius, 3 * math.pi / 2, 0)
+        cr.arc(w - radius, h - radius, radius, 0, math.pi / 2)
+        cr.arc(radius, h - radius, radius, math.pi / 2, math.pi)
+        cr.close_path()
+        cr.fill()
+        cr.set_source_rgba(0.55, 0.78, 1.0, 1.0)
+        cr.set_line_width(2)
+        cr.arc(radius, radius, radius, math.pi, 3 * math.pi / 2)
+        cr.arc(w - radius, radius, radius, 3 * math.pi / 2, 0)
+        cr.arc(w - radius, h - radius, radius, 0, math.pi / 2)
+        cr.arc(radius, h - radius, radius, math.pi / 2, math.pi)
+        cr.close_path()
+        cr.stroke()
+        cr.set_source_rgba(1, 1, 1, 1)
+        cr.select_font_face("Sans", 0, 1)
+        cr.set_font_size(12)
+        label = "MORSHU'S SHOP"
+        extents = cr.text_extents(label)
+        cr.move_to((w - extents.width) / 2 - extents.x_bearing,
+                   (h - extents.height) / 2 - extents.y_bearing)
+        cr.show_text(label)
+        return False
+
+    def _on_morshu_shop_enter(self, widget, event):
+        self._shop_btn_hover = True
+        self.shop_btn_win.queue_draw()
+
+    def _on_morshu_shop_leave(self, widget, event):
+        self._shop_btn_hover = False
+        self.shop_btn_win.queue_draw()
+
+    def _on_morshu_shop_click(self, widget, event):
+        if event.button != 1:
+            return
+        kind = random.choice(("lamp_oil", "rope", "bomb"))
+        sound = {
+            "lamp_oil": SHOP_LAMP_OIL_SFX,
+            "rope": SHOP_ROPE_SFX,
+            "bomb": SHOP_BOMBS_SFX,
+        }[kind]
+        item_size = self._SHOP_ITEM_SIZE
+        shop_x, shop_y = self.shop_btn_win.get_position()
+        spawn_x = float(shop_x + self._HIT_BTN_W / 2)
+        spawn_y = float(max(item_size / 2, shop_y - item_size / 2 - 8))
+        item = {
+            "kind": kind,
+            "x": spawn_x,
+            "y": spawn_y,
+            "prev_x": spawn_x,
+            "prev_y": spawn_y,
+            "vx": 0.0,
+            "vy": 0.0,
+            "state": "ground",
+            "fuse": False,
+            "fuse_ticks": 0,
+            "last_x": float(event.x_root),
+            "last_y": float(event.y_root),
+            "mouse_down": False,
+            "pickup_pressed": False,
+            "moved_pressed": False,
+            "king_tied": False,
+            "anchor": None,
+            "rope_length": 0.0,
+            "rope_vx": 0.0,
+            "rope_vy": 0.0,
+        }
+        self._build_shop_item_window(item)
+        self._shop_items.append(item)
+        item["window"].show_all()
+        self._move_shop_item_window(item)
+        self._raise_shop_item_window(item)
+        self._play_sfx_nonblocking(sound)
+
+    def _build_shop_item_window(self, item):
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_decorated(False)
+        win.set_app_paintable(True)
+        win.set_keep_above(True)
+        win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
+        win.set_accept_focus(False)
+        visual = win.get_screen().get_rgba_visual()
+        if visual:
+            win.set_visual(visual)
+        win.connect("draw", self._draw_shop_item, item)
+        win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK |
+                       Gdk.EventMask.BUTTON_RELEASE_MASK |
+                       Gdk.EventMask.POINTER_MOTION_MASK)
+        win.connect("button-press-event", self._on_shop_item_press, item)
+        win.connect("button-release-event", self._on_shop_item_release, item)
+        win.connect("motion-notify-event", self._on_shop_item_motion, item)
+        win.resize(self._SHOP_ITEM_SIZE, self._SHOP_ITEM_SIZE)
+        item["window"] = win
+        self._move_shop_item_window(item)
+
+    def _move_shop_item_window(self, item):
+        size = self._SHOP_ITEM_SIZE
+        window = item["window"]
+        window.move(int(item["x"] - size / 2),
+                    int(item["y"] - size / 2))
+        window.queue_draw()
+
+    def _raise_shop_item_window(self, item):
+        gdk_window = item["window"].get_window()
+        if gdk_window is not None:
+            gdk_window.raise_()
+
+    def _draw_shop_item(self, widget, cr, item):
+        size = self._SHOP_ITEM_SIZE
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.set_operator(1)
+        cr.paint()
+        cr.set_operator(2)
+        cr.save()
+        cr.translate(size / 2, size / 2)
+        cr.set_line_width(2)
+
+        if item["kind"] == "lamp_oil":
+            cr.set_source_rgba(0.34, 0.20, 0.07, 1)
+            cr.rectangle(-9, -23, 18, 10)
+            cr.fill()
+            cr.set_source_rgba(0.55, 0.32, 0.10, 0.94)
+            cr.move_to(-9, -14)
+            cr.curve_to(-20, -6, -17, 16, -10, 21)
+            cr.curve_to(-5, 26, 5, 26, 10, 21)
+            cr.curve_to(17, 16, 20, -6, 9, -14)
+            cr.close_path()
+            cr.fill_preserve()
+            cr.set_source_rgba(0.83, 0.59, 0.22, 1)
+            cr.stroke()
+            cr.set_source_rgba(0.98, 0.79, 0.36, 0.9)
+            cr.rectangle(-6, -6, 12, 12)
+            cr.fill()
+            cr.set_source_rgba(0.96, 0.81, 0.55, 0.8)
+            cr.set_line_width(2)
+            cr.move_to(-8, -8)
+            cr.line_to(-11, 9)
+            cr.stroke()
+            cr.set_source_rgba(0.30, 0.18, 0.08, 1)
+            cr.rectangle(-11, -26, 22, 5)
+            cr.fill()
+        elif item["kind"] == "rope":
+            cr.set_source_rgba(0.36, 0.18, 0.07, 1)
+            cr.arc(0, 0, 22, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(0.78, 0.55, 0.29, 1)
+            cr.set_line_width(5)
+            cr.arc(0, 0, 17, 0, 2 * math.pi)
+            cr.stroke()
+            cr.set_source_rgba(0.89, 0.70, 0.42, 1)
+            cr.set_line_width(3)
+            cr.arc(0, 0, 10, 0, 2 * math.pi)
+            cr.stroke()
+            cr.move_to(11, 13)
+            cr.curve_to(19, 19, 18, 26, 25, 27)
+            cr.stroke()
+            cr.set_source_rgba(0.95, 0.77, 0.49, 1)
+            cr.arc(0, 0, 17, 0.4, 1.0)
+            cr.stroke()
+        else:
+            cr.set_source_rgba(0.14, 0.14, 0.16, 1)
+            cr.arc(0, 3, 20, 0, 2 * math.pi)
+            cr.fill_preserve()
+            cr.set_source_rgba(0.48, 0.48, 0.51, 1)
+            cr.stroke()
+            cr.set_source_rgba(0.82, 0.12, 0.08, 1)
+            cr.rectangle(-8, -21, 16, 8)
+            cr.fill()
+            fuse_length = (max(0.0, min(1.0, item["fuse_ticks"] / 180.0))
+                           if item["fuse"] else 1.0)
+            fuse_x = 8 * fuse_length
+            fuse_y = -21 - 8 * fuse_length
+            cr.set_source_rgba(0.78, 0.62, 0.29, 1)
+            cr.set_line_width(3)
+            cr.move_to(0, -21)
+            cr.line_to(fuse_x, fuse_y)
+            cr.stroke()
+            if item["fuse"] and self.tick % 12 < 8:
+                cr.set_source_rgba(1.0, 0.55, 0.06, 1)
+                cr.arc(fuse_x, fuse_y, 5, 0, 2 * math.pi)
+                cr.fill()
+                cr.set_source_rgba(1.0, 0.9, 0.2, 1)
+                cr.arc(fuse_x, fuse_y, 2, 0, 2 * math.pi)
+                cr.fill()
+
+        cr.restore()
+        return False
+
+    def _on_shop_item_press(self, widget, event, item):
+        self._raise_shop_item_window(item)
+        if event.button == 3:
+            if item["kind"] == "bomb":
+                item["fuse"] = True
+                item["fuse_ticks"] = 180
+                item["window"].queue_draw()
+            elif item["kind"] == "rope" and item["king_tied"]:
+                self._anchor_shop_rope(item, event.x_root, event.y_root)
+            return True
+
+        if event.button != 1:
+            return True
+        if item["state"] == "held" and item["kind"] == "rope":
+            if (self._shop_rope is None
+                    and self._cursor_on_sprite(int(event.x_root),
+                                               int(event.y_root))):
+                item["king_tied"] = True
+                item["state"] = "rope"
+                item["anchor"] = None
+                item["x"] = float(event.x_root)
+                item["y"] = float(event.y_root)
+                head_x, head_y = self._shop_rope_head_position()
+                item["rope_length"] = max(
+                    self._SHOP_ROPE_MIN_LENGTH,
+                    math.hypot(head_x - item["x"], head_y - item["y"]))
+                item["rope_vx"] = self.vx
+                item["rope_vy"] = self.vy
+                self._shop_rope_oah_cooldown = 0
+                self._shop_rope = item
+                self._set_window_click_through(self.win, True)
+                self._set_window_click_through(item["window"], True)
+                self._release_shop_pointer_grab()
+                self._move_shop_item_window(item)
+            return True
+
+        if (item["state"] == "ground"
+                or (item["kind"] == "lamp_oil"
+                    and item["state"] == "flight")):
+            item["state"] = "held"
+            item["mouse_down"] = True
+            item["pickup_pressed"] = True
+            item["moved_pressed"] = False
+            item["x"] = float(event.x_root)
+            item["y"] = float(event.y_root)
+            item["prev_x"] = item["x"]
+            item["prev_y"] = item["y"]
+            item["last_x"] = float(event.x_root)
+            item["last_y"] = float(event.y_root)
+            item["vx"] = 0.0
+            item["vy"] = 0.0
+            self._move_shop_item_window(item)
+        elif item["state"] == "held":
+            item["mouse_down"] = True
+            item["pickup_pressed"] = False
+            item["moved_pressed"] = False
+        return True
+
+    def _on_shop_item_release(self, widget, event, item):
+        if event.button != 1 or item["state"] != "held" or not item["mouse_down"]:
+            return True
+        item["mouse_down"] = False
+        if item["pickup_pressed"] and not item["moved_pressed"]:
+            item["pickup_pressed"] = False
+            return True
+        item["pickup_pressed"] = False
+        item["moved_pressed"] = False
+        if item["kind"] == "rope" and item["king_tied"]:
+            return True
+        if self._shop_item_overlaps_recycle_bin(item):
+            self._remove_shop_item(item)
+            return True
+        speed = math.hypot(item["vx"], item["vy"])
+        if item["kind"] == "bomb" and item["fuse"]:
+            item["state"] = "flight"
+        elif item["kind"] == "lamp_oil" and speed >= 4:
+            item["state"] = "flight"
+        else:
+            item["state"] = "ground"
+            item["vx"] = 0.0
+            item["vy"] = 0.0
+        self._move_shop_item_window(item)
+        return True
+
+    def _on_shop_item_motion(self, widget, event, item):
+        if (item["state"] == "held"
+                or (item["kind"] == "rope" and item["king_tied"]
+                    and item["anchor"] is None)):
+            x, y = float(event.x_root), float(event.y_root)
+            dx, dy = x - item["last_x"], y - item["last_y"]
+            if item["mouse_down"] and math.hypot(dx, dy) > 4:
+                item["moved_pressed"] = True
+            item["prev_x"], item["prev_y"] = item["x"], item["y"]
+            item["vx"] = item["vx"] * 0.45 + dx * 0.55
+            item["vy"] = item["vy"] * 0.45 + dy * 0.55
+            item["x"], item["y"] = x, y
+            item["last_x"], item["last_y"] = x, y
+            self._move_shop_item_window(item)
+        return True
+
+    def _anchor_shop_rope(self, item, x, y):
+        if item["anchor"] is not None:
+            return False
+        anchor = (float(x), float(y))
+        item["anchor"] = anchor
+        item["x"], item["y"] = anchor
+        item["last_x"], item["last_y"] = anchor
+        self._move_shop_item_window(item)
+        self._set_window_click_through(item["window"], True)
+        self._release_shop_pointer_grab()
+        self._clear_hit_combo()
+        return True
+
+    def _tick_shop_items(self):
+        if not self._shop_items and not self._shop_blasts:
+            return
+        if any(item["state"] == "held" or (
+                item["kind"] == "rope" and item["king_tied"]
+                and item["anchor"] is None)
+                for item in self._shop_items):
+            disp = Gdk.Display.get_default()
+            pointer = disp.get_default_seat().get_pointer()
+            _, pointer_x, pointer_y = pointer.get_position()
+        else:
+            pointer_x = pointer_y = 0
+
+        for item in list(self._shop_items):
+            if item["state"] == "held" or (
+                    item["kind"] == "rope" and item["king_tied"]
+                    and item["anchor"] is None):
+                x, y = float(pointer_x), float(pointer_y)
+                dx, dy = x - item["last_x"], y - item["last_y"]
+                if item["mouse_down"] and math.hypot(dx, dy) > 4:
+                    item["moved_pressed"] = True
+                if dx or dy:
+                    item["vx"] = item["vx"] * 0.45 + dx * 0.55
+                    item["vy"] = item["vy"] * 0.45 + dy * 0.55
+                else:
+                    item["vx"] *= 0.65
+                    item["vy"] *= 0.65
+                item["prev_x"], item["prev_y"] = item["x"], item["y"]
+                item["x"], item["y"] = x, y
+                item["last_x"], item["last_y"] = x, y
+                self._move_shop_item_window(item)
+            elif item["state"] == "flight":
+                item["prev_x"], item["prev_y"] = item["x"], item["y"]
+                item["vy"] += 0.42
+                item["x"] += item["vx"]
+                item["y"] += item["vy"]
+                item["vx"] *= 0.985
+                if item["y"] >= self.desk_h - self._SHOP_ITEM_SIZE / 2:
+                    item["y"] = self.desk_h - self._SHOP_ITEM_SIZE / 2
+                    item["vy"] = -abs(item["vy"]) * 0.48
+                    item["vx"] *= 0.78
+                    if (item["kind"] == "lamp_oil"
+                            and abs(item["vy"]) < 1.0
+                            and abs(item["vx"]) < 0.8):
+                        item["state"] = "ground"
+                        item["vx"] = item["vy"] = 0.0
+                if item["x"] < 0 or item["x"] > self.desk_w:
+                    item["vx"] *= -0.7
+                    item["x"] = max(0, min(self.desk_w, item["x"]))
+                self._move_shop_item_window(item)
+                if self._shop_item_overlaps_recycle_bin(item):
+                    self._remove_shop_item(item)
+                    continue
+                if item["kind"] == "lamp_oil" and self._shop_item_hits_king(item):
+                    self._play_sfx_nonblocking(SHOP_GLASS_BREAK_SFX)
+                    self._spawn_shop_glass_break_effect(item["x"], item["y"])
+                    self._shop_oiled = True
+                    self._shop_oil_scrub_ticks = 0
+                    self._remove_shop_item(item)
+                    continue
+
+            if (item["state"] == "ground"
+                    and self._shop_item_overlaps_recycle_bin(item)):
+                self._remove_shop_item(item)
+                continue
+
+            if item["kind"] == "bomb" and item["fuse"]:
+                item["fuse_ticks"] -= 1
+                if (item["fuse_ticks"] <= 0
+                        or (item["state"] == "flight"
+                            and self._shop_item_hits_king(item))):
+                    self._explode_shop_bomb(item)
+                    continue
+                item["window"].queue_draw()
+
+        if self._shop_rope is not None or self._shop_ash is not None:
+            self._particle_win.show_all()
+            self._particle_win.queue_draw()
+
+    def _shop_item_hits_king(self, item):
+        if self._explode_hidden or self._shop_burning or self._dying:
+            return False
+        start_x, start_y = item["prev_x"], item["prev_y"]
+        distance = math.hypot(item["x"] - start_x, item["y"] - start_y)
+        steps = max(1, int(math.ceil(distance / 12)))
+        return any(
+            self._cursor_on_sprite(
+                int(start_x + (item["x"] - start_x) * step / steps),
+                int(start_y + (item["y"] - start_y) * step / steps))
+            for step in range(steps + 1))
+
+    def _explode_shop_bomb(self, item):
+        x, y = item["x"], item["y"]
+        self._spawn_shop_bomb_effect(x, y)
+        self._play_sfx_nonblocking(EXPLODE_SFX)
+        king_x = self.x + BASE_W / 2
+        king_y = self.y + BASE_H / 2
+        held_bomb_hits_king = (
+            item["state"] == "held" and self._shop_item_hits_king(item))
+        if (math.hypot(king_x - x, king_y - y) <= 125
+                or held_bomb_hits_king):
+            if self._shop_oiled:
+                self._shop_burn_king()
+            elif not self._exploding and not self._shop_burning and not self._dying:
+                self._trigger_hit(item["vx"] * 1.5,
+                                  min(-18.0, item["vy"] * 1.2),
+                                  max(35.0, math.hypot(item["vx"], item["vy"]) * 1.5))
+        self._remove_shop_item(item)
+
+    def _spawn_shop_bomb_effect(self, x, y):
+        self._shop_blasts.append([x, y, 0, 24])
+        colors = ((1.0, 0.20, 0.02), (1.0, 0.52, 0.03),
+                  (1.0, 0.82, 0.12), (0.42, 0.38, 0.34))
+        for _ in range(38):
+            angle = random.uniform(0, 2 * math.pi)
+            speed = random.uniform(3, 14)
+            r, g, b = random.choice(colors)
+            size = random.uniform(5, 15)
+            lifetime = random.randint(20, 42)
+            self._food_particles.append([
+                x, y, math.cos(angle) * speed, math.sin(angle) * speed,
+                size, r, g, b, 1.0, 0, lifetime,
+                random.uniform(0, 360), random.uniform(-12, 12)])
+
+    def _spawn_shop_glass_break_effect(self, x, y):
+        for _ in range(28):
+            angle = random.uniform(0, 2 * math.pi)
+            speed = random.uniform(2, 11)
+            size = random.uniform(3, 8)
+            self._food_particles.append([
+                x, y, math.cos(angle) * speed, math.sin(angle) * speed - 2,
+                size, random.uniform(0.65, 0.95), random.uniform(0.78, 1.0),
+                random.uniform(0.85, 1.0), 1.0, 0,
+                random.randint(18, 34), random.uniform(0, 360),
+                random.uniform(-15, 15)])
+
+    def _shop_burn_king(self):
+        if self._shop_burning or self._exploding or self._dying:
+            return
+        self._shop_oiled = False
+        self._shop_oil_scrub_ticks = 0
+        if self._shop_rope is not None:
+            self._remove_shop_item(self._shop_rope)
+        self._shop_burning = True
+        self._shop_fire_tick = 0
+        self._shop_fire_oah_cooldown = 0
+        self._shop_fire_vx = random.choice((-1, 1)) * random.uniform(7, 11)
+        self._shop_fire_vy = random.choice((-1, 1)) * random.uniform(5, 9)
+        self._stop_voice()
+        self._start_shop_burn_audio()
+        self._saved_anim = self.anim
+        self._saved_vx = self.vx
+        self._saved_vy = self.vy
+        self._particle_win.show_all()
+        self._particle_win.queue_draw()
+        self._explode_armed = False
+        self._exploding = False
+        self._explode_hidden = False
+        self._explode_walk_in = False
+        self._explode_recovery = False
+        self._fat_points = 0
+        self._fat_scale = 1.0
+        self._die_alpha = 1.0
+        self.squish_x = self._fat_scale
+        self.squish_y = self._fat_scale
+        self.angle = 0.0
+        self._hit_active = False
+        self._hit_recovering = False
+        self._eating = False
+        self._food_placed = False
+        self._food_dragging = False
+        self._food_bin_angry = False
+        self._food_pixbuf = None
+        self._food_alpha_map = None
+        self.food_win.hide()
+        if self.dm_win.get_window():
+            self.dm_win.get_window().set_cursor(None)
+        self._tickle_active = False
+        self._tickle_recovery = False
+        self._clear_defecation_state()
+
+    def _tick_shop_burning(self):
+        self._shop_fire_tick += 1
+        tick = self._shop_fire_tick
+        self._shop_fire_oah_cooldown = max(
+            0, self._shop_fire_oah_cooldown - 1)
+        if self._shop_fire_oah_cooldown == 0:
+            self._play_sfx_nonblocking(GOODBYE_CLIP)
+            self._shop_fire_oah_cooldown = self._SHOP_FIRE_OAH_INTERVAL
+
+        if tick % 18 == 0:
+            self._shop_fire_vx = max(
+                -14.0, min(14.0, self._shop_fire_vx
+                           + random.uniform(-8, 8)))
+            self._shop_fire_vy = max(
+                -11.0, min(11.0, self._shop_fire_vy
+                           + random.uniform(-7, 7)))
+        self.x += self._shop_fire_vx
+        self.y += self._shop_fire_vy + 3 * math.sin(tick * 0.55)
+        if self.x <= 0 or self.x + BASE_W >= self.desk_w:
+            self._shop_fire_vx *= -1
+            self.x = max(0.0, min(float(self.desk_w - BASE_W), self.x))
+        if self.y <= 0 or self.y + BASE_H >= self.desk_h:
+            self._shop_fire_vy *= -1
+            self.y = max(0.0, min(float(self.desk_h - BASE_H), self.y))
+        self.facing = 1 if self._shop_fire_vx >= 0 else -1
+        self.angle = 12 * math.sin(tick * 0.45) + 7 * math.sin(tick * 0.9)
+        self.squish_x = 1.0 + 0.11 * math.sin(tick * 0.72)
+        self.squish_y = 1.0 - 0.10 * math.sin(tick * 0.72)
+
+        if tick % 3 == 0:
+            cx = self.x + BASE_W / 2
+            cy = self.y + BASE_H * 0.65
+            for _ in range(5):
+                px = cx + random.uniform(-BASE_W * 0.42, BASE_W * 0.42)
+                py = cy + random.uniform(-BASE_H * 0.35, BASE_H * 0.35)
+                r, g, b = random.choice(((1.0, 0.2, 0.01),
+                                         (1.0, 0.52, 0.02),
+                                         (1.0, 0.83, 0.08)))
+                self._food_particles.append([
+                    px, py, random.uniform(-2, 2), random.uniform(-7, -2),
+                    random.uniform(5, 11), r, g, b, 1.0, 0,
+                    random.randint(12, 24), random.uniform(0, 360),
+                    random.uniform(-8, 8)])
+
+        self._particle_win.queue_draw()
+        if tick >= self._SHOP_FIRE_TICKS:
+            self._stop_shop_burn_audio()
+            ash_x = self.x + BASE_W / 2
+            ash_y = min(float(self.desk_h - 5), self.y + BASE_H)
+            self._shop_burning = False
+            self._shop_ash = (ash_x, ash_y)
+            self._exploding = True
+            self._explode_tick = self._EXPL_BOOM_TICK + 1
+            self._explode_hidden = True
+            self._explode_hide_t = 0
+            self._explode_walk_in = False
+            self._explode_recovery = False
+            self._die_alpha = 0.0
+            self.squish_x = 0.01
+            self.squish_y = 0.01
+            self.angle = 0.0
+
+    def _start_shop_burn_audio(self):
+        self._stop_shop_burn_audio()
+        if not os.path.isfile(SHOP_BURNING_SFX):
+            print(f"Burning audio unavailable; missing file: {SHOP_BURNING_SFX}",
+                  file=sys.stderr)
+            return
+        if AUDIO == "pygame":
+            try:
+                sound = pygame.mixer.Sound(SHOP_BURNING_SFX)
+                channel = sound.play()
+            except pygame.error as exc:
+                print(f"Could not play burning audio: {exc}", file=sys.stderr)
+                return
+            if channel is None:
+                print("Could not play burning audio: no mixer channel available.",
+                      file=sys.stderr)
+                return
+            self._shop_burn_sound = sound
+            self._shop_burn_channel = channel
+        else:
+            try:
+                self._shop_burn_proc = subprocess.Popen(
+                    ["aplay", SHOP_BURNING_SFX],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                print(f"Could not play burning audio: {exc}", file=sys.stderr)
+
+    def _stop_shop_burn_audio(self):
+        if self._shop_burn_channel is not None:
+            self._shop_burn_channel.stop()
+            self._shop_burn_channel = None
+        self._shop_burn_sound = None
+        proc = self._shop_burn_proc
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
+            self._shop_burn_proc = None
+
+    def _remove_shop_item(self, item):
+        if item in self._shop_items:
+            self._shop_items.remove(item)
+        if self._shop_rope is item:
+            self._shop_rope = None
+            self._shop_rope_oah_cooldown = 0
+            self._set_window_click_through(self.win, False)
+            self._particle_win.queue_draw()
+            if not (self._food_particles or self._blood_drops
+                    or self._blood_splatters or self._shop_ash
+                    or self._shop_blasts):
+                self._particle_win.hide()
+        item["window"].destroy()
+
+    def _release_shop_rope(self, item):
+        self.angle = 0.0
+        self.squish_x = self._fat_scale
+        self.squish_y = self._fat_scale
+        self._remove_shop_item(item)
+
+    def _shop_rope_head_position(self):
+        return (self.x + BASE_W * abs(self.squish_x) / 2,
+                self.y + BASE_H * abs(self.squish_y) * self._SHOP_HEAD_PIVOT)
+
+    def _shop_rope_canvas_size(self):
+        max_img_w = max(
+            10, math.ceil(BASE_W * abs(self._fat_scale) * 1.05))
+        max_img_h = max(
+            10, math.ceil(BASE_H * abs(self._fat_scale) * 1.07))
+        pivot_x = max_img_w / 2
+        pivot_y = max_img_h * self._SHOP_HEAD_PIVOT
+        corner_radius = max(
+            math.hypot(x, y)
+            for x, y in ((-pivot_x, -pivot_y),
+                         (max_img_w - pivot_x, -pivot_y),
+                         (max_img_w - pivot_x, max_img_h - pivot_y),
+                         (-pivot_x, max_img_h - pivot_y))
+        )
+        return 2 * (math.ceil(corner_radius) + 8)
+
+    def _shop_rope_sprite_bounds(self, img_w, img_h):
+        pivot_x = img_w / 2
+        pivot_y = img_h * self._SHOP_HEAD_PIVOT
+        radians = math.radians(self.angle)
+        cosine, sine = math.cos(radians), math.sin(radians)
+        rotated_corners = [
+            (x * cosine - y * sine, x * sine + y * cosine)
+            for x, y in ((-pivot_x, -pivot_y),
+                         (img_w - pivot_x, -pivot_y),
+                         (img_w - pivot_x, img_h - pivot_y),
+                         (-pivot_x, img_h - pivot_y))
+        ]
+        return (
+            math.floor(min(point[0] for point in rotated_corners)),
+            math.floor(min(point[1] for point in rotated_corners)),
+            math.ceil(max(point[0] for point in rotated_corners)),
+            math.ceil(max(point[1] for point in rotated_corners)),
+        )
+
+    def _tick_shop_rope(self):
+        rope = self._shop_rope
+        if rope is None:
+            return
+        previous_x, previous_y = self.x, self.y
+        rope["rope_vy"] += 0.48
+        self.x += rope["rope_vx"]
+        self.y += rope["rope_vy"]
+        head_x, head_y = self._shop_rope_head_position()
+        end_x, end_y = rope["anchor"] or (rope["x"], rope["y"])
+        swing_angle = math.degrees(math.atan2(head_x - end_x,
+                                              head_y - end_y))
+        squirm = math.sin(self.tick * 0.55)
+        self.angle = swing_angle + 6 * squirm
+        self.squish_x = self._fat_scale * (1 + 0.05 * squirm)
+        self.squish_y = self._fat_scale * (1 - 0.07 * squirm)
+        self._constrain_shop_rope()
+        head_x, head_y = self._shop_rope_head_position()
+        swing_angle = math.degrees(math.atan2(head_x - end_x,
+                                              head_y - end_y))
+        self.angle = swing_angle + 6 * squirm
+        self._constrain_shop_rope_viewport()
+        self._shop_rope_oah_cooldown = max(
+            0, self._shop_rope_oah_cooldown - 1)
+        swing_speed = math.hypot(self.x - previous_x, self.y - previous_y)
+        if self._shop_rope_oah_cooldown == 0:
+            self._play_sfx_nonblocking(GOODBYE_CLIP)
+            self._shop_rope_oah_cooldown = (
+                self._SHOP_ROPE_FAST_OAH_INTERVAL
+                if swing_speed >= self._SHOP_ROPE_OAH_SPEED_THRESHOLD
+                else self._SHOP_ROPE_SLOW_OAH_INTERVAL)
+
+    def _constrain_shop_rope(self):
+        rope = self._shop_rope
+        if rope is None:
+            return
+        king_x, king_y = self._shop_rope_head_position()
+        end_x, end_y = rope["anchor"] or (rope["x"], rope["y"])
+        dx, dy = king_x - end_x, king_y - end_y
+        distance = math.hypot(dx, dy)
+        if distance < 0.001:
+            return
+        nx, ny = dx / distance, dy / distance
+        self.x = (end_x + nx * rope["rope_length"]
+                  - BASE_W * abs(self.squish_x) / 2)
+        self.y = (end_y + ny * rope["rope_length"]
+                  - BASE_H * abs(self.squish_y) * self._SHOP_HEAD_PIVOT)
+        if self._hit_active:
+            radial_velocity = self._hit_vx * nx + self._hit_vy * ny
+            self._hit_vx -= radial_velocity * nx
+            self._hit_vy -= radial_velocity * ny
+        else:
+            radial_velocity = rope["rope_vx"] * nx + rope["rope_vy"] * ny
+            rope["rope_vx"] -= radial_velocity * nx
+            rope["rope_vy"] -= radial_velocity * ny
+        self._constrain_shop_rope_viewport()
+        self._particle_win.queue_draw()
+
+    def _constrain_shop_rope_viewport(self):
+        img_w = max(10, int(BASE_W * abs(self.squish_x)))
+        img_h = max(10, int(BASE_H * abs(self.squish_y)))
+        min_x, min_y, max_x, max_y = self._shop_rope_sprite_bounds(
+            img_w, img_h)
+        pivot_x = img_w / 2
+        pivot_y = img_h * self._SHOP_HEAD_PIVOT
+        left, right = pivot_x + min_x, pivot_x + max_x
+        top, bottom = pivot_y + min_y, pivot_y + max_y
+        min_x, min_y = -left, -top
+        max_x = max(min_x, float(self.desk_w) - right)
+        max_y = max(min_y, float(self.desk_h) - bottom)
+        self.x = max(min_x, min(max_x, self.x))
+        self.y = max(min_y, min(max_y, self.y))
+
+    def _clear_shop_items(self, *_):
+        self._stop_shop_burn_audio()
+        for item in self._shop_items:
+            item["window"].destroy()
+        self._shop_items.clear()
+        self._shop_rope = None
+        self._shop_oiled = False
+        self._shop_oil_scrub_ticks = 0
+        self._shop_ash = None
+        self._shop_blasts.clear()
+        self._shop_rope_oah_cooldown = 0
+        self._shop_burning = False
+        self._food_bin_angry = False
+        self._food_dragging = False
+        self._food_placed = False
+        self._food_pixbuf = None
+        self._food_alpha_map = None
+        food_win = getattr(self, "food_win", None)
+        if food_win is not None:
+            food_win.hide()
+        dm_win = getattr(self, "dm_win", None)
+        if dm_win is not None and dm_win.get_window():
+            dm_win.get_window().set_cursor(None)
+        recycle_bin_win = getattr(self, "_recycle_bin_win", None)
+        if recycle_bin_win is not None:
+            recycle_bin_win.destroy()
+            self._recycle_bin_win = None
+        self._recycle_bin_alpha = None
+        self._food_particles.clear()
+        self._blood_drops.clear()
+        self._blood_splatters.clear()
+        particle_win = getattr(self, "_particle_win", None)
+        if particle_win is not None:
+            particle_win.hide()
+        self._close_spacebar_tracking()
+
+    def _init_spacebar_tracking(self):
+        import ctypes
+        import ctypes.util
+
+        library_path = ctypes.util.find_library("X11")
+        if library_path is None:
+            print("Spacebar rope release unavailable: libX11 was not found.",
+                  file=sys.stderr)
+            return
+        try:
+            x11 = ctypes.CDLL(library_path)
+        except OSError as exc:
+            print(f"Spacebar rope release unavailable: {exc}", file=sys.stderr)
+            return
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XKeysymToKeycode.restype = ctypes.c_uint
+        x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        x11.XQueryKeymap.restype = ctypes.c_int
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XQueryPointer.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryPointer.restype = ctypes.c_int
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        display = x11.XOpenDisplay(None)
+        if not display:
+            print("Spacebar rope release unavailable: cannot open the X11 display.",
+                  file=sys.stderr)
+            return
+        keycode = x11.XKeysymToKeycode(display, 0x20)
+        if not keycode:
+            x11.XCloseDisplay(display)
+            print("Spacebar rope release unavailable: Space has no X11 keycode.",
+                  file=sys.stderr)
+            return
+        root = x11.XDefaultRootWindow(display)
+        if not root:
+            x11.XCloseDisplay(display)
+            print("Global rope anchoring unavailable: cannot get the X11 root window.",
+                  file=sys.stderr)
+            return
+        self._x11_lib = x11
+        self._x11_display = display
+        self._x11_root = root
+        self._space_keycode = keycode
+
+    def _poll_spacebar_release(self):
+        if self._x11_display is None:
+            return
+        import ctypes
+
+        keymap = ctypes.create_string_buffer(32)
+        self._x11_lib.XQueryKeymap(self._x11_display, keymap)
+        code = self._space_keycode
+        pressed = bool(keymap.raw[code // 8] & (1 << (code % 8)))
+        if pressed and not self._space_was_down and self._shop_rope is not None:
+            self._release_shop_rope(self._shop_rope)
+        self._space_was_down = pressed
+
+    def _poll_shop_rope_anchor(self):
+        if self._x11_display is None or self._shop_rope is None:
+            self._right_button_was_down = False
+            return
+        import ctypes
+
+        root_return = ctypes.c_ulong()
+        child_return = ctypes.c_ulong()
+        root_x = ctypes.c_int()
+        root_y = ctypes.c_int()
+        window_x = ctypes.c_int()
+        window_y = ctypes.c_int()
+        mask = ctypes.c_uint()
+        queried = self._x11_lib.XQueryPointer(
+            self._x11_display, self._x11_root,
+            ctypes.byref(root_return), ctypes.byref(child_return),
+            ctypes.byref(root_x), ctypes.byref(root_y),
+            ctypes.byref(window_x), ctypes.byref(window_y),
+            ctypes.byref(mask))
+        if not queried:
+            self._right_button_was_down = False
+            return
+        pressed = bool(mask.value & (1 << 10))
+        if (pressed and not self._right_button_was_down
+                and self._shop_rope["anchor"] is None):
+            self._anchor_shop_rope(
+                self._shop_rope, root_x.value, root_y.value)
+        self._right_button_was_down = pressed
+
+    def _close_spacebar_tracking(self):
+        if self._x11_display is not None:
+            self._x11_lib.XCloseDisplay(self._x11_display)
+            self._x11_display = None
+        self._x11_root = 0
+        self._space_was_down = False
+        self._right_button_was_down = False
+
+    def _on_key_press(self, widget, event):
+        if event.keyval == Gdk.KEY_space and self._shop_rope is not None:
+            self._release_shop_rope(self._shop_rope)
+            return True
+        return False
+
+    def _build_recycle_bin_window(self):
+        if not os.path.isfile(RECYCLE_BIN_PNG):
+            print(f"Recycle Bin unavailable; missing image: {RECYCLE_BIN_PNG}",
+                  file=sys.stderr)
+            return
+        size = self._RECYCLE_BIN_SIZE
+        self._recycle_bin_pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(
+            RECYCLE_BIN_PNG, size, size)
+        self._recycle_bin_alpha = self._build_alpha_map(
+            self._recycle_bin_pixbuf)
+        self._recycle_bin_x = self._monitor_x + (self.desk_w - size) // 2
+        self._recycle_bin_y = self._monitor_y + self.desk_h - size - 24
+
+        self._recycle_bin_win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        self._recycle_bin_win.set_decorated(False)
+        self._recycle_bin_win.set_app_paintable(True)
+        self._recycle_bin_win.set_keep_above(True)
+        self._recycle_bin_win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        self._recycle_bin_win.set_skip_taskbar_hint(True)
+        self._recycle_bin_win.set_skip_pager_hint(True)
+        self._recycle_bin_win.set_accept_focus(False)
+        visual = self._recycle_bin_win.get_screen().get_rgba_visual()
+        if visual:
+            self._recycle_bin_win.set_visual(visual)
+        self._recycle_bin_win.connect("draw", self._draw_recycle_bin)
+        self._recycle_bin_win.connect(
+            "realize", self._make_fist_click_through)
+        self._recycle_bin_win.resize(size, size)
+        self._recycle_bin_win.move(
+            self._recycle_bin_x, self._recycle_bin_y)
+        self._recycle_bin_win.show_all()
+
+    def _draw_recycle_bin(self, widget, cr):
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.set_operator(1)
+        cr.paint()
+        cr.set_operator(2)
+        Gdk.cairo_set_source_pixbuf(cr, self._recycle_bin_pixbuf, 0, 0)
+        cr.paint()
+        return False
+
+    def _point_over_recycle_bin(self, x, y):
+        if self._recycle_bin_alpha is None:
+            return False
+        px = int(x) - self._recycle_bin_x
+        py = int(y) - self._recycle_bin_y
+        size = self._RECYCLE_BIN_SIZE
+        return (0 <= px < size and 0 <= py < size
+                and self._recycle_bin_alpha[py * size + px] > 30)
+
+    def _alpha_map_overlaps_recycle_bin(self, x, y, width, height, alpha_map):
+        if self._recycle_bin_alpha is None or alpha_map is None:
+            return False
+        left = max(int(x), self._recycle_bin_x)
+        top = max(int(y), self._recycle_bin_y)
+        right = min(int(x) + width,
+                    self._recycle_bin_x + self._RECYCLE_BIN_SIZE)
+        bottom = min(int(y) + height,
+                     self._recycle_bin_y + self._RECYCLE_BIN_SIZE)
+        if left >= right or top >= bottom:
+            return False
+        bin_size = self._RECYCLE_BIN_SIZE
+        for screen_y in range(top, bottom):
+            source_y = screen_y - int(y)
+            bin_y = screen_y - self._recycle_bin_y
+            for screen_x in range(left, right):
+                source_x = screen_x - int(x)
+                if alpha_map[source_y * width + source_x] <= 30:
+                    continue
+                bin_x = screen_x - self._recycle_bin_x
+                if self._recycle_bin_alpha[bin_y * bin_size + bin_x] > 30:
+                    return True
+        return False
+
+    def _food_overlaps_recycle_bin(self, x, y):
+        if self._food_pixbuf is None:
+            return False
+        return self._alpha_map_overlaps_recycle_bin(
+            x, y, self._food_pixbuf.get_width(),
+            self._food_pixbuf.get_height(),
+            self._food_alpha_map)
+
+    def _shop_item_opaque_at(self, kind, x, y):
+        center = self._SHOP_ITEM_SIZE / 2
+        dx, dy = x - center, y - center
+        if kind == "bomb":
+            return (dx * dx + (dy - 3) ** 2 <= 20 ** 2
+                    or 26 <= x <= 42 and 13 <= y <= 21
+                    or math.hypot(x - 42, y - 5) <= 4)
+        if kind == "rope":
+            return (dx * dx + dy * dy <= 22 ** 2
+                    or math.hypot(x - (45 + (y - 47)), y - 47) <= 4)
+        body = ((dx / 19) ** 2 + ((dy - 6) / 20) ** 2 <= 1)
+        neck = 23 <= x <= 45 and 8 <= y <= 21
+        return body or neck
+
+    def _shop_item_overlaps_recycle_bin(self, item):
+        if self._recycle_bin_alpha is None:
+            return False
+        size = self._SHOP_ITEM_SIZE
+        x = int(item["x"] - size / 2)
+        y = int(item["y"] - size / 2)
+        left = max(x, self._recycle_bin_x)
+        top = max(y, self._recycle_bin_y)
+        right = min(x + size,
+                    self._recycle_bin_x + self._RECYCLE_BIN_SIZE)
+        bottom = min(y + size,
+                     self._recycle_bin_y + self._RECYCLE_BIN_SIZE)
+        for screen_y in range(top, bottom):
+            local_y = screen_y - y
+            for screen_x in range(left, right):
+                if (self._point_over_recycle_bin(screen_x, screen_y)
+                        and self._shop_item_opaque_at(
+                            item["kind"], screen_x - x, local_y)):
+                    return True
+        return False
+
+    def _rect_overlaps_recycle_bin(self, x, y, width, height):
+        if self._recycle_bin_alpha is None:
+            return False
+        left = max(int(x), self._recycle_bin_x)
+        top = max(int(y), self._recycle_bin_y)
+        right = min(int(x) + width,
+                    self._recycle_bin_x + self._RECYCLE_BIN_SIZE)
+        bottom = min(int(y) + height,
+                     self._recycle_bin_y + self._RECYCLE_BIN_SIZE)
+        for screen_y in range(top, bottom):
+            for screen_x in range(left, right):
+                if self._point_over_recycle_bin(screen_x, screen_y):
+                    return True
+        return False
+
     def _toggle_sponge_mode(self):
         if not self._sponge_mode and self._hit_mode:
             self._toggle_hit_mode()
@@ -1885,7 +3096,12 @@ class KingPet:
                             cy - self._sponge_prev_y) >= 2.0
         self._sponge_prev_x = cx
         self._sponge_prev_y = cy
-        scrubbed = moving and self._scrub_poop_at_cursor(cx, cy)
+        if moving:
+            poop_scrubbed = self._scrub_poop_at_cursor(cx, cy)
+            oil_scrubbed = self._scrub_oil_at_cursor(cx, cy)
+            scrubbed = poop_scrubbed or oil_scrubbed
+        else:
+            scrubbed = False
         if scrubbed:
             self._start_sponge_scrub()
         else:
@@ -1946,6 +3162,54 @@ class KingPet:
         if changed:
             self._sponge_stamp_tick += 1
         return changed
+
+    def _scrub_oil_at_cursor(self, cx, cy):
+        if not self._shop_oiled or self._sponge_alpha_map is None:
+            self._shop_oil_scrub_ticks = 0
+            return False
+        cursor_left = int(cx - self._SPONGE_SIZE / 2)
+        cursor_top = int(cy - self._SPONGE_SIZE / 2)
+        king_left, king_top = int(self.x), int(self.y)
+        king_w = max(1, int(BASE_W * abs(self.squish_x)))
+        king_h = max(1, int(BASE_H * abs(self.squish_y)))
+        left = max(0, king_left - cursor_left)
+        right = min(self._SPONGE_SIZE,
+                    king_left + king_w - cursor_left)
+        top = max(0, king_top - cursor_top)
+        bottom = min(self._SPONGE_SIZE,
+                     king_top + king_h - cursor_top)
+        if left >= right or top >= bottom:
+            return False
+
+        overlaps = False
+        for sponge_y in range(top, bottom):
+            sponge_index = sponge_y * self._SPONGE_SIZE + left
+            king_y = cursor_top + sponge_y - king_top
+            source_y = min(self._alpha_h - 1,
+                           int(king_y * self._alpha_h / king_h))
+            for sponge_x in range(left, right):
+                if (self._sponge_alpha_map[sponge_index]
+                        > self._SPONGE_ALPHA_THR):
+                    king_x = cursor_left + sponge_x - king_left
+                    if self.facing == -1:
+                        king_x = king_w - 1 - king_x
+                    source_x = min(self._alpha_w - 1,
+                                   int(king_x * self._alpha_w / king_w))
+                    if (self._alpha_map[source_y * self._alpha_w + source_x]
+                            > self._ALPHA_THRESHOLD):
+                        overlaps = True
+                        break
+                sponge_index += 1
+            if overlaps:
+                break
+
+        if not overlaps:
+            return False
+        self._shop_oil_scrub_ticks += 1
+        if self._shop_oil_scrub_ticks >= self._SHOP_OIL_SCRUB_TICKS:
+            self._shop_oiled = False
+            self._shop_oil_scrub_ticks = 0
+        return True
 
     def _start_sponge_scrub(self):
         if AUDIO == "pygame":
@@ -2071,14 +3335,17 @@ class KingPet:
         # Don't show yet
 
     def _make_fist_click_through(self, widget):
-        """Set an empty input shape on the fist window so all clicks fall through."""
+        """Make the window pass input events through to the window below."""
+        self._set_window_click_through(widget, True)
+
+    def _set_window_click_through(self, widget, enabled):
         gdk_win = widget.get_window()
         if gdk_win is None:
             return
-        # A cairo region with no rectangles = empty = no input area at all.
-        import cairo
-        empty_region = cairo.Region()
-        gdk_win.input_shape_combine_region(empty_region, 0, 0)
+        gdk_win.set_pass_through(enabled)
+
+    def _release_shop_pointer_grab(self):
+        Gdk.Display.get_default().get_default_seat().ungrab()
 
     def _draw_fist_window(self, widget, cr):
         cr.set_source_rgba(0, 0, 0, 0)
@@ -2197,7 +3464,8 @@ class KingPet:
             # _trigger_hit fires on every motion event exceeding the speed
             # threshold, which is many times per swipe. The sound cooldown is
             # already the "this is a new distinct hit" gate, so piggyback on it.
-            if self._hit_sound_cooldown <= 0:
+            if (self._hit_sound_cooldown <= 0
+                    and not self._shop_rope_is_anchored()):
                 self._combo_score   += 1
                 self._combo_visible  = True
                 self._show_score()
@@ -2267,22 +3535,18 @@ class KingPet:
         # Spin
         self.angle = (self.angle + self._hit_angular_v) % 360
 
-        # Floor bounce
         eff_h = BASE_H * abs(self.squish_y)
         if self.y + eff_h >= self.desk_h:
             self.y = self.desk_h - eff_h
             self._hit_vy = -abs(self._hit_vy) * BOUNCE
             self._hit_vx *= FRICTION
             self._hit_angular_v *= FRICTION
-            # Fun squish on impact (scaled by fatness)
             self.squish_x = 1.6 * self._fat_scale
             self.squish_y = 0.4 * self._fat_scale
         else:
-            # Recover squish gradually toward fat baseline
             self.squish_x += (self._fat_scale - self.squish_x) * 0.15
             self.squish_y += (self._fat_scale - self.squish_y) * 0.15
 
-        # Wall bounces
         eff_w = BASE_W * abs(self.squish_x)
         if self.x < 0:
             self.x = 0
@@ -2290,11 +3554,11 @@ class KingPet:
         if self.x + eff_w > self.desk_w:
             self.x = self.desk_w - eff_w
             self._hit_vx = -abs(self._hit_vx) * BOUNCE
-
-        # Ceiling
         if self.y < 0:
             self.y = 0
             self._hit_vy = abs(self._hit_vy) * BOUNCE
+
+        self._constrain_shop_rope()
 
         # End conditions — recovery only allowed when actually touching the floor
         total_v = math.hypot(self._hit_vx, self._hit_vy)
@@ -2320,7 +3584,9 @@ class KingPet:
         # ── Lock the combo score ──────────────────────────────────────────────
         # Only lock if we actually scored (i.e. the King was hit at least twice
         # — once to launch, once while airborne).
-        if self._combo_score > 0:
+        if self._shop_rope_is_anchored():
+            self._clear_hit_combo()
+        elif self._combo_score > 0:
             self._combo_locked  = self._combo_score
             self._combo_visible = False   # switch to "locked" display mode
             self._show_score()            # keep the window visible with locked style
@@ -2331,6 +3597,17 @@ class KingPet:
             self._hide_score()
         self._combo_score    = 0
         self._combo_airborne = False
+
+    def _shop_rope_is_anchored(self):
+        return (self._shop_rope is not None
+                and self._shop_rope["anchor"] is not None)
+
+    def _clear_hit_combo(self):
+        self._combo_score = 0
+        self._combo_locked = None
+        self._combo_visible = False
+        self._combo_airborne = False
+        self._hide_score()
 
     def _tick_hit_recovery(self):
         """~700ms indignant rage animation synced to piece-of-shit.mp3."""
@@ -3190,6 +4467,7 @@ class KingPet:
             return
         self._dying   = True
         self._die_tick = 0
+        self._clear_shop_items()
         self._stop_sponge_scrub()
         if self._sponge_mode:
             self._sponge_mode = False
@@ -3496,7 +4774,8 @@ class KingPet:
         if event.button == 1:   # left-click → speak immediately
             self._play_voice(random.choice(VOICE_LINES)) if VOICE_LINES else None
         elif event.button == 3: # right-click → quit
-            self._quit()
+            if self._shop_rope is None:
+                self._quit()
 
     # ── Behaviour scheduler ───────────────────────────────────────────────────
     BEHAVIOURS = [
@@ -3544,13 +4823,15 @@ class KingPet:
             return True
 
         self.tick += 1
+        self._tick_shop_items()
+        self._poll_spacebar_release()
+        self._poll_shop_rope_anchor()
 
         # Redraw Hit Mode button if active (for pulse animation)
         if self._hit_mode:
             self.hit_btn_win.queue_draw()
         if self._sponge_mode:
             self.sponge_btn_win.queue_draw()
-
         # Redraw score window every tick so the pulse animation runs smoothly
         if self._score_win.get_visible():
             self._score_win.queue_draw()
@@ -3586,12 +4867,24 @@ class KingPet:
                 self.food_win.move(nx, ny)
 
         # Tick food particles every frame regardless of other state
-        if self._food_particles or self._blood_drops or self._blood_splatters:
+        if (self._food_particles or self._blood_drops or self._blood_splatters
+                or self._shop_rope is not None or self._shop_ash is not None
+                or self._shop_blasts or self._shop_burning):
             self._tick_particles()
+
+        if self._shop_burning:
+            self._tick_shop_burning()
+            self._render()
+            return True
 
         # Explode sequence takes top priority
         if self._exploding:
             self._tick_explode()
+            self._render()
+            return True
+
+        if self._food_bin_angry:
+            self._tick_food_bin_angry()
             self._render()
             return True
 
@@ -3604,6 +4897,12 @@ class KingPet:
         # Indignant recovery after being hit
         if self._hit_recovering:
             self._tick_hit_recovery()
+            self._constrain_shop_rope()
+            self._render()
+            return True
+
+        if self._shop_rope is not None:
+            self._tick_shop_rope()
             self._render()
             return True
 
@@ -4075,24 +5374,31 @@ class KingPet:
             self._cached_img_w = img_w
             self._cached_img_h = img_h
 
-        # If we're rotating, the window must be big enough to hold the full
-        # diagonal so no corners get clipped.  We use the diagonal of the
-        # *current* (possibly squished) image as the canvas size and centre
-        # the image inside it.
-        if self.angle != 0.0:
+        if self._shop_rope is not None:
+            pivot_x = img_w / 2
+            pivot_y = img_h * self._SHOP_HEAD_PIVOT
+            canvas_w = canvas_h = self._shop_rope_canvas_size()
+            self._cur_pivot_x = canvas_w / 2
+            self._cur_pivot_y = canvas_h / 2
+            win_x = int(round(self.x + pivot_x - self._cur_pivot_x))
+            win_y = int(round(self.y + pivot_y - self._cur_pivot_y))
+        elif self.angle != 0.0:
             diag = math.ceil(math.hypot(img_w, img_h))
             canvas_w = diag
             canvas_h = diag
+            self._cur_pivot_x = canvas_w / 2
+            self._cur_pivot_y = canvas_h / 2
+            offset_x = (canvas_w - img_w) // 2
+            offset_y = (canvas_h - img_h) // 2
+            win_x = int(self.x) - offset_x
+            win_y = int(self.y) - offset_y
         else:
             canvas_w = img_w
             canvas_h = img_h
-
-        # Offset the window so the *visual centre* of the King stays where
-        # self.x / self.y says it should be (top-left of the image rect).
-        offset_x = (canvas_w - img_w) // 2
-        offset_y = (canvas_h - img_h) // 2
-        win_x = int(self.x) - offset_x
-        win_y = int(self.y) - offset_y
+            self._cur_pivot_x = img_w / 2
+            self._cur_pivot_y = img_h / 2
+            win_x = int(self.x)
+            win_y = int(self.y)
 
         window_size = (canvas_w, canvas_h)
         if window_size != self._last_window_size:
@@ -4129,7 +5435,13 @@ class KingPet:
 
         cr.save()
 
-        if self.angle != 0.0:
+        if self._shop_rope is not None:
+            cr.translate(self._cur_pivot_x, self._cur_pivot_y)
+            if self.facing == -1:
+                cr.scale(-1, 1)
+            cr.rotate(math.radians(self.angle))
+            cr.translate(-img_w / 2, -img_h * self._SHOP_HEAD_PIVOT)
+        elif self.angle != 0.0:
             # Rotate around the canvas centre; image is drawn centred there too.
             # Apply horizontal flip (facing) before rotation so the King faces
             # the right direction even while spinning / wobbling.
@@ -4150,8 +5462,72 @@ class KingPet:
 
         Gdk.cairo_set_source_pixbuf(cr, scaled, 0, 0)
         cr.paint_with_alpha(self._die_alpha)
+        if self._shop_oiled:
+            oil_alpha = 0.42 * max(
+                0.0, 1.0 - self._shop_oil_scrub_ticks
+                / self._SHOP_OIL_SCRUB_TICKS)
+            cr.set_source_rgba(0.46, 0.37, 0.04, oil_alpha)
+            for oil_x, oil_y, oil_rx, oil_ry in (
+                    (0.42, 0.31, 0.20, 0.11), (0.58, 0.47, 0.23, 0.12),
+                    (0.49, 0.65, 0.25, 0.10), (0.31, 0.55, 0.12, 0.09),
+                    (0.68, 0.69, 0.12, 0.08)):
+                cr.save()
+                cr.translate(img_w * oil_x, img_h * oil_y)
+                cr.scale(img_w * oil_rx, img_h * oil_ry)
+                cr.arc(0, 0, 1.0, 0, 2 * math.pi)
+                cr.fill()
+                cr.restore()
+        if self._shop_burning:
+            self._draw_shop_flames(cr, img_w, img_h)
+        if self._food_bin_angry:
+            self._draw_food_bin_angry(cr, img_w, img_h)
         cr.restore()
         return False
+
+    def _draw_shop_flames(self, cr, img_w, img_h):
+        positions = ((0.08, 0.30), (0.12, 0.62), (0.90, 0.28),
+                     (0.87, 0.67), (0.27, 0.91), (0.62, 0.90),
+                     (0.47, 0.16), (0.70, 0.49))
+        for index, (x_ratio, y_ratio) in enumerate(positions):
+            x = img_w * x_ratio
+            y = img_h * y_ratio
+            flicker = 0.8 + 0.2 * math.sin(self.tick * 0.8 + index)
+            height = img_h * (0.09 + 0.07 * flicker)
+            half_width = img_w * 0.035
+            cr.set_source_rgba(1.0, 0.22, 0.01, 0.92)
+            cr.move_to(x - half_width, y)
+            cr.curve_to(x - half_width * 1.5, y - height * 0.45,
+                        x + half_width * 0.9, y - height * 0.62,
+                        x + half_width * 0.35, y - height)
+            cr.curve_to(x + half_width * 1.7, y - height * 0.56,
+                        x + half_width * 1.4, y - height * 0.2,
+                        x + half_width, y)
+            cr.close_path()
+            cr.fill()
+            cr.set_source_rgba(1.0, 0.78, 0.08, 0.9)
+            cr.move_to(x - half_width * 0.42, y)
+            cr.line_to(x + half_width * 0.18, y - height * 0.58)
+            cr.line_to(x + half_width * 0.58, y)
+            cr.close_path()
+            cr.fill()
+
+    def _draw_food_bin_angry(self, cr, img_w, img_h):
+        x = img_w * 0.72 + 4 * math.sin(self._food_bin_angry_tick * 0.8)
+        y = img_h * 0.16
+        cr.set_source_rgba(0.95, 0.03, 0.02, 0.95)
+        cr.move_to(x, y + 9)
+        cr.line_to(x - 9, y + 4)
+        cr.line_to(x - 2, y + 2)
+        cr.line_to(x - 8, y - 8)
+        cr.line_to(x + 1, y - 4)
+        cr.line_to(x + 7, y - 14)
+        cr.line_to(x + 8, y - 2)
+        cr.line_to(x + 17, y - 6)
+        cr.line_to(x + 11, y + 4)
+        cr.line_to(x + 17, y + 10)
+        cr.line_to(x + 5, y + 9)
+        cr.close_path()
+        cr.fill()
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

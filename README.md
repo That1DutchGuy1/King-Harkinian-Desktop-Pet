@@ -112,6 +112,8 @@ The food images, dinner machine, and fist are optional — if they're not there,
 
 Keep `shit.png`, `Sponge.png`, `shit.mp3`, and `sponge-scrub.mp3` beside the script for the desktop-pooping and Sponge Mode features. Missing image files disable their related visuals; missing sound files just make those moments quieter. The King will not be quieter emotionally.
 
+Morshu's Shop draws its bomb, lamp-oil bottle, and rope from basic shapes, so no item sprites are needed. Its sounds are `Bombs.mp3`, `Lamp-Oil.mp3`, `Rope.mp3`, `glass-break.mp3`, and `burning.mp3` in `sounds/`. The recycle bin uses `sprites/Recycle-Bin.png`; without that image, the bin takes the day off.
+
 The script will silently skip any MP3s it can't find, so you won't get an error if you're missing some. You'll just get a less unhinged experience, which is your loss honestly.
 
 ---
@@ -142,7 +144,27 @@ That's it. The King appears. You're welcome, bitch.
 | **Rapidly rub** the King | Tickles him. He will scream. Repeatedly. You monster. |
 | **HIT MODE button** (bottom-left) | Replaces your cursor with a fist. You know what it's for. |
 | **Swipe the fist** across the King | Sends him flying with actual physics. You asked for this. |
+| **MORSHU'S SHOP button** (above SPONGE MODE) | Spawns a random bomb, lamp oil, or rope. Morshu accepts no returns. |
+| **Right-click** a bomb | Lights its fuse. The clock is ticking, mah boi. |
+| **Spacebar** while the King is tied up | Releases the rope, even if it is anchored. Freedom! |
+| **Recycle Bin** (bottom-center) | Drop food or shop items onto its opaque pixels to delete them. His royal dumps are not accepted. |
 | **SPONGE MODE button** (directly above HIT MODE) | Replaces your cursor with a sponge. Scrub desktop messes away. Finally, a productive use for your cursor. |
+
+---
+
+## 🛒 MORSHU'S SHOP
+
+Click the blue **MORSHU'S SHOP** button above **SPONGE MODE** and one randomly chosen item appears: a bomb, a lamp-oil bottle, or a rope. Yes, the items are drawn from basic shapes. Morshu apparently spent the entire art budget on the merchandise sounds.
+
+**Lamp oil:** Left-click to pick it up, then swing your cursor and release to throw. If the bottle breaks on the King, it covers him in oil. While he is oiled, **SPONGE MODE** can scrub it off with the same scrub sound. Try not to confuse the bottle with the sponge. They are not interchangeable.
+
+**Rope:** Left-click to pick it up, then left-click the King to tie the rope to his head. Right-click anywhere to anchor the other end there and swing him around. Press **Spacebar** to let him go, anchored or not. The cursor stays free while he is hanging, so the rest of your desktop remains usable. If he swings hard enough, he yells *"OAH!"* more often. Even the rope has a volume policy.
+
+**Bombs:** Left-click to pick one up. Right-click it to light the fuse, then make a throwing motion and release with the left button. When it explodes, nearby Kings get launched. If the King is already covered in lamp oil, the blast sets him on fire; he runs around yelling *"OAH!"* before turning into ash, then returns after five seconds. The fuse gets visibly shorter, so maybe do not admire it for too long.
+
+The small **Recycle Bin** sits at the bottom-center of the screen. Drop food or shop items onto its opaque pixels and they disappear. The King is forbidden from doing his business on the bin; even this kingdom has zoning laws.
+
+Closing the app clears the shop items and rope. Morshu's inventory does not survive the shutdown.
 
 ---
 
@@ -381,6 +403,8 @@ If you attached the icon file correctly, then the King will show up inside your 
 **Desktop Shitting toggle** — Added a separate tray-menu switch, on by default, because apparently the King needed a bowel policy. After eating, he can wait 10–30 seconds, perform a dramatic squat, yell OAH three times, and leave a 128×128 mess. Turn the feature off and he stops pending or in-progress shitting; the Sponge Mode button disappears. Existing messes stay put. You made this mess. Technically, he did.
 
 **Sponge Mode** — The sponge cursor now lets you scrub the opaque pixels off the desktop mess bit by bit. The scrub sound only plays while the moving sponge is actually rubbing the mess. Turn Desktop Shitting off and the sponge button vanishes too. And no, you can't tickle the King while Sponge Mode is active. He's busy being subjected to your janitorial regime.
+
+**Morshu's Shop** — Added a blue button that dispenses a hand-drawn bomb, lamp-oil bottle, or rope. Swing the bottle at the King to oil him, scrub him clean with the sponge, tie him up and anchor the rope wherever you like, or light a bomb and fling it. Oil plus bomb equals a burning, screaming King and, eventually, one small pile of ash. There's also a recycle bin at the bottom-center, because even chaos needs cleanup.
 
 **Tickling** — Rapidly rub the King back and forth to make him squirm, scream, and interrupt whatever he was saying. Stop rubbing and he'll wobble himself back to dignity. He will deny everything.
 
