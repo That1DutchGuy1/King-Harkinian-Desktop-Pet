@@ -61,7 +61,11 @@ except Exception:
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PNG_PATH   = os.path.join(SCRIPT_DIR, "King-Harkinian-CD-i.png")
+SPRITES_DIR = os.path.join(SCRIPT_DIR, "sprites")
+SOUNDS_DIR = os.path.join(SCRIPT_DIR, "sounds")
+MISC_DIR = os.path.join(SCRIPT_DIR, "misc")
+PNG_PATH = os.path.join(SPRITES_DIR, "King-Harkinian-CD-i.png")
+GRAND_DINNER_PNG = os.path.join(MISC_DIR, "King Harkinian's GRAND DINNER.png")
 
 VOICE_LINES = [
     "Dinner.mp3",
@@ -79,27 +83,27 @@ VOICE_LINES = [
     "wonder-whats-for-dinner.mp3",
     "you-saved-me.mp3",
 ]
-# Keep only files that actually exist next to the script
-VOICE_LINES = [os.path.join(SCRIPT_DIR, f) for f in VOICE_LINES
-               if os.path.isfile(os.path.join(SCRIPT_DIR, f))]
+# Keep only voice lines that actually exist in the sounds folder
+VOICE_LINES = [os.path.join(SOUNDS_DIR, f) for f in VOICE_LINES
+               if os.path.isfile(os.path.join(SOUNDS_DIR, f))]
 
-GOODBYE_CLIP      = os.path.join(SCRIPT_DIR, "king-oah.mp3")
-FOOD_EXCITED_CLIP = os.path.join(SCRIPT_DIR, "king-hoa.mp3")
-EATING_SFX   = os.path.join(SCRIPT_DIR, "eating.mp3")
-BURP_SFX     = os.path.join(SCRIPT_DIR, "burp.mp3")
-HIT_SFX      = os.path.join(SCRIPT_DIR, "hit.mp3")
-FIST_PNG     = os.path.join(SCRIPT_DIR, "fist.png")
-PIECE_SFX    = os.path.join(SCRIPT_DIR, "piece-of-shit.mp3")
-EXPLODE_SFX  = os.path.join(SCRIPT_DIR, "explode.mp3")
-ENOUGH_SFX   = os.path.join(SCRIPT_DIR, "enough.mp3")
-LAUGH_SFX    = os.path.join(SCRIPT_DIR, "King-Harkinian-Laugh.mp3")
-HMM_SFX      = os.path.join(SCRIPT_DIR, "hmm.mp3")
-SHIT_PNG     = os.path.join(SCRIPT_DIR, "shit.png")
-SPONGE_PNG   = os.path.join(SCRIPT_DIR, "Sponge.png")
-SHIT_SFX     = os.path.join(SCRIPT_DIR, "shit.mp3")
-SPONGE_SCRUB_SFX = os.path.join(SCRIPT_DIR, "sponge-scrub.mp3")
+GOODBYE_CLIP      = os.path.join(SOUNDS_DIR, "king-oah.mp3")
+FOOD_EXCITED_CLIP = os.path.join(SOUNDS_DIR, "king-hoa.mp3")
+EATING_SFX   = os.path.join(SOUNDS_DIR, "eating.mp3")
+BURP_SFX     = os.path.join(SOUNDS_DIR, "burp.mp3")
+HIT_SFX      = os.path.join(SOUNDS_DIR, "hit.mp3")
+FIST_PNG     = os.path.join(SPRITES_DIR, "fist.png")
+PIECE_SFX    = os.path.join(SOUNDS_DIR, "piece-of-shit.mp3")
+EXPLODE_SFX  = os.path.join(SOUNDS_DIR, "explode.mp3")
+ENOUGH_SFX   = os.path.join(SOUNDS_DIR, "enough.mp3")
+LAUGH_SFX    = os.path.join(SOUNDS_DIR, "King-Harkinian-Laugh.mp3")
+HMM_SFX      = os.path.join(SOUNDS_DIR, "hmm.mp3")
+SHIT_PNG     = os.path.join(SPRITES_DIR, "shit.png")
+SPONGE_PNG   = os.path.join(SPRITES_DIR, "Sponge.png")
+SHIT_SFX     = os.path.join(SOUNDS_DIR, "shit.mp3")
+SPONGE_SCRUB_SFX = os.path.join(SOUNDS_DIR, "sponge-scrub.mp3")
 
-DINNER_MACHINE_PNG = os.path.join(SCRIPT_DIR, "dinner-machine.png")
+DINNER_MACHINE_PNG = os.path.join(SPRITES_DIR, "dinner-machine.png")
 
 # Each entry: (image_path, fat_points)
 # strawberry-cake has the most fat points; spaghetti the least.
@@ -127,9 +131,9 @@ STRAWBERRY_CAKE_FAT = 15                        # base fat points for the cake
 FAT_EXPLODE_THRESHOLD = STRAWBERRY_CAKE_FAT * 20  # 300 — explode at this total
 
 # Build runtime list: only keep entries whose image file actually exists
-FOOD_CATALOG = [(os.path.join(SCRIPT_DIR, name), pts)
+FOOD_CATALOG = [(os.path.join(SPRITES_DIR, name), pts)
                 for name, pts in FOOD_CATALOG
-                if os.path.isfile(os.path.join(SCRIPT_DIR, name))]
+                if os.path.isfile(os.path.join(SPRITES_DIR, name))]
 
 # Legacy flat list for any code that just needs paths
 FOOD_IMAGES = [path for path, _ in FOOD_CATALOG]
@@ -462,7 +466,7 @@ class KingPet:
         self.win.show_all()
 
         # Announce arrival — play Mah-Boi once immediately on launch
-        mah_boi = os.path.join(SCRIPT_DIR, "Mah-Boi.mp3")
+        mah_boi = os.path.join(SOUNDS_DIR, "Mah-Boi.mp3")
         if os.path.isfile(mah_boi):
             self._play_voice(mah_boi)
 
